@@ -7,6 +7,7 @@ STATE=/tmp/l2tp-manager.state
 MARKER=/tmp/l2tp-v6-default
 PENDING_DIR=/tmp/l2tp-pending
 PENDING_TIMEOUT=45
+CACHE=/etc/l2tp-resolved
 
 mkdir -p "$PENDING_DIR" 2>/dev/null
 
@@ -76,6 +77,56 @@ pending_stuck() {
 		;;
 	esac
 	[ $((now - started)) -ge "$PENDING_TIMEOUT" ]
+}
+
+resolve_server() {
+	local s="$1" ip
+	[ -n "$s" ] || return 1
+	case "$s" in
+		*:*) printf '%s' "$s"; return 0 ;;
+	esac
+	case "$s" in
+		*[!0-9.]*|.*|*..*) ;;
+		*) printf '%s' "$s"; return 0 ;;
+	esac
+	ip=$(resolveip -4 -t 5 "$s" 2>/dev/null | head -n 1)
+	if [ -z "$ip" ]; then
+		ip=$(awk -v k="$s" '$1 == k { print $2; exit }' "$CACHE" 2>/dev/null)
+		case "$ip" in *:*) ip="" ;; esac
+	fi
+	[ -n "$ip" ] || ip=$(resolveip -6 -t 5 "$s" 2>/dev/null | head -n 1)
+	if [ -n "$ip" ]; then
+		[ -f "$CACHE" ] || : > "$CACHE"
+		awk -v k="$s" -v v="$ip" '
+			BEGIN { done = 0 }
+			$1 == k { print k " " v; done = 1; next }
+			{ print }
+			END { if (!done) print k " " v }
+		' "$CACHE" > "$CACHE.tmp" && mv "$CACHE.tmp" "$CACHE"
+		chmod 600 "$CACHE"
+		printf '%s' "$ip"
+		return 0
+	fi
+	return 1
+}
+
+refresh_server_ip() {
+	local id="$1" configured cur resolved
+	configured=$(uci -q get "l2tp.$id.server" 2>/dev/null)
+	[ -n "$configured" ] || return 0
+	cur=$(uci -q get "network.l2tp_$id.server" 2>/dev/null)
+	resolved=$(resolve_server "$configured" 2>/dev/null) || return 0
+	[ -n "$resolved" ] || return 0
+	[ "$resolved" != "$cur" ] || return 0
+
+	log "server IP for $id changed: ${cur:-none} -> $resolved; refreshing config"
+	if iface_up "l2tp6_$id" || iface_pending "l2tp6_$id"; then ifdown "l2tp6_$id"; fi
+	if iface_up "l2tp_$id" || iface_pending "l2tp_$id"; then ifdown "l2tp_$id"; fi
+	pending_unmark "$id"
+	pending_unmark "v6_$id"
+	/usr/share/l2tp-manager.sh sync >/dev/null 2>&1 || return 1
+	swanctl --load-all >/dev/null 2>&1 || true
+	return 0
 }
 
 clear_v6_default() {
@@ -177,6 +228,7 @@ while :; do
 				pending_unmark "$id"
 				pending_unmark "v6_$id"
 				if [ $((n % 3)) = 1 ]; then
+					refresh_server_ip "$id"
 					swanctl --initiate --child "$conn" >/dev/null 2>&1 || true
 				fi
 			fi
