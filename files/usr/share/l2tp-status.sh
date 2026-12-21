@@ -236,6 +236,10 @@ if [ -f "$STATE" ]; then
 		[ -n "$label" ] || label="$id"
 		[ -n "$mtu" ] || mtu=1404
 		[ -n "$reqprefix" ] || reqprefix=60
+		resolved=0
+		case "$server_ip" in
+			*[0-9]*.*[0-9]*.*[0-9]*.*[0-9]*|*:*:*) resolved=1 ;;
+		esac
 
 		parse_sa "$conn"
 		if printf '%s\n' "$CONNS_ALL" | grep -q "^$conn:"; then conn_loaded=1; else conn_loaded=0; fi
@@ -270,6 +274,7 @@ if [ -f "$STATE" ]; then
 		json_bool "$v6" ipv6_enabled
 		json_add_string server_cfg "$server_cfg"
 		json_add_string server_ip "$server_ip"
+		json_bool "$resolved" resolved
 		json_add_string username "$username"
 		json_add_string mtu "$mtu"
 		json_add_string reqprefix "$reqprefix"
@@ -358,7 +363,7 @@ json_add_array logs
 while IFS= read -r line; do
 	[ -n "$line" ] && json_add_string "" "$line"
 done <<EOF
-$(logread 2>/dev/null | grep -iE 'l2tp|xl2tpd|pppd|charon|swanctl|ipsec|ike' | tail -n 40)
+$(logread 2>/dev/null | grep -E 'l2tp-manager:|l2tp-over-ipsec:|l2tp-ctl:|pppd\[|xl2tpd\[|charon|ipsec:' | grep -viE 'daemon.debug|DPD|INFORMATIONAL|received packet|sending packet|parsed |generating |NAT keep-alive|retransmit|Plugin |options.l2tp' | tail -n 30)
 EOF
 json_close_array
 

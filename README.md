@@ -1,21 +1,20 @@
 # l2tp-web
 
-LuCI 页面 + 后台守护脚本，用于在 OpenWrt 上管理多个 **L2TP/IPsec PSK** 客户端实例，并在同一个 VPN 面板里查看实时诊断信息。
+LuCI 页面 + 后台守护脚本，用于在 OpenWrt 上管理多个 **L2TP/IPsec PSK** 客户端实例。
+
+页面按“先看通不通，再按步骤排错”来设计：首页给出当前出口、连接状态和下一步建议；添加或修改 VPN 只需填写服务商提供的信息。
 
 已在 ZTE F50 / MU300（OpenWrt 25.12.6，LuCI openwrt-25.12）上验证。
 
 ## 功能
 
-- 在 LuCI 中新增、编辑、删除、启用/停用多个 L2TP/IPsec 实例
-- 每个实例独立配置服务器、用户名、密码、PSK、MTU、IPv6/PD 参数
+- 首页直接显示 VPN 是否可用、当前上网出口、运行时长和实时速率
+- 每个 VPN 用 5 个步骤展示进度：蜂窝网络 → 服务器 → 加密通道 → 账号拨号 → IPv6
+- 失败时给出原因和建议，可一键重新连接、启用/停用、设为默认出口
+- 添加/编辑使用简单表单，保存后自动应用并连接
+- 技术细节和排错日志默认收起；日志会过滤频繁的 IPsec 保活心跳
 - 指定一个“默认出口”实例：其 IPv6 前缀下发到 LAN，并作为默认 IPv6 出口
 - 蜂窝 IPv6 保持开启，作为 fallback（默认路由 metric 512）
-- 实时状态面板（5 秒刷新）：
-  - IPsec IKE / ESP 子 SA 状态、提案、流量与速率
-  - L2TP 接口状态、本端/对端 IP、MTU、错误/丢包计数
-  - IPv6 DHCPv6-PD 前缀、有效期、LAN 分配情况
-  - 当前 IPv4/IPv6 默认路由与全部默认路由列表
-  - 最近 VPN 日志与诊断提示
 - 服务器 IP 变更处理：
   - IPsec 不通时定期重新解析域名并更新 strongSwan / UCI 配置
   - 校验 SA 对端 IP 是否仍等于当前配置服务器
@@ -32,6 +31,7 @@ LuCI 页面 + 后台守护脚本，用于在 OpenWrt 上管理多个 **L2TP/IPse
 | `files/usr/share/l2tp-manager.sh` | `/usr/share/l2tp-manager.sh` | 755 |
 | `files/usr/share/l2tp-over-ipsec.sh` | `/usr/share/l2tp-over-ipsec.sh` | 755 |
 | `files/usr/share/l2tp-status.sh` | `/usr/share/l2tp-status.sh` | 755 |
+| `files/usr/share/l2tp-ctl.sh` | `/usr/share/l2tp-ctl.sh` | 755 |
 | `files/usr/share/luci/menu.d/luci-app-l2tp.json` | `/usr/share/luci/menu.d/luci-app-l2tp.json` | 644 |
 | `files/usr/share/rpcd/acl.d/luci-app-l2tp.json` | `/usr/share/rpcd/acl.d/luci-app-l2tp.json` | 644 |
 | `files/www/luci-static/resources/view/l2tp/instances.js` | `/www/luci-static/resources/view/l2tp/instances.js` | 644 |
@@ -68,7 +68,8 @@ ssh root@<router-ip> '
   chmod 755 /etc/init.d/l2tp-over-ipsec \
     /usr/share/l2tp-manager.sh \
     /usr/share/l2tp-over-ipsec.sh \
-    /usr/share/l2tp-status.sh
+    /usr/share/l2tp-status.sh \
+    /usr/share/l2tp-ctl.sh
   chmod 644 /usr/share/luci/menu.d/luci-app-l2tp.json \
     /usr/share/rpcd/acl.d/luci-app-l2tp.json \
     /www/luci-static/resources/view/l2tp/instances.js
@@ -89,7 +90,14 @@ chmod 600 /etc/config/l2tp
 /etc/init.d/rpcd restart
 ```
 
-浏览器打开 LuCI，菜单 **VPN → L2TP/IPsec** 即可看到配置页和状态面板。
+浏览器打开 LuCI，菜单 **VPN → L2TP/IPsec**。
+
+## 页面怎么用
+
+1. 打开页面，先看顶部状态：正常、连接中或失败。
+2. 失败时按“原因 / 建议”处理，必要时点 **重新连接**。
+3. 添加 VPN 时填写名称、服务器、用户名、密码、预共享密钥，点 **保存并连接**。
+4. 需要排查时再展开 **查看详情**、**技术详情** 或 **排错日志**。
 
 ## 配置说明
 
@@ -107,7 +115,7 @@ chmod 600 /etc/config/l2tp
 | `reqprefix` | 请求的 IPv6 前缀长度，默认 60 |
 | `default` | 是否作为默认出口；只有启用且开启 IPv6 的默认实例会把前缀下发给 LAN |
 
-添加实例后点击 **保存并应用**。UCI 提交会触发 `l2tp` 配置重载，自动同步 network、firewall、strongSwan 配置并重启守护逻辑。
+页面保存后会自动提交配置。UCI 提交会触发 `l2tp` 配置重载，自动同步 network、firewall、strongSwan 配置并重启守护逻辑。
 
 ## 工作原理
 
@@ -124,11 +132,12 @@ chmod 600 /etc/config/l2tp
    - SA 不通时定期重新解析 DNS，必要时更新配置并重新发起连接
    - 复位卡在 `pending` 的接口
    - 为主用实例维护 `metric 64` 的 IPv6 默认路由
-3. `l2tp-status.sh` 采集状态并输出 JSON，LuCI 页面通过 rpcd `file.exec` 调用，每 5 秒刷新面板
+3. `l2tp-status.sh` 采集状态并输出 JSON，LuCI 页面通过 rpcd `file.exec` 调用，每 5 秒刷新
+4. `l2tp-ctl.sh reconnect <id>` 供页面一键重连：断开当前接口和 IKE，随后由守护进程自动拉起
 
 ## 诊断
 
-页面顶部面板已经包含主要诊断信息。也可以在设备上手动检查：
+页面已经按步骤给出常见原因。也可以在设备上手动检查：
 
 ```sh
 /usr/share/l2tp-status.sh | jsonfilter -e '@.instances'
@@ -140,17 +149,18 @@ logread | grep -iE 'ipsec|xl2tpd|pppd|l2tp'
 
 常见提示含义：
 
-- **IKE 通道未建立**：检查域名解析、PSK、蜂窝网络和 UDP 500/4500
-- **ESP 子 SA 未安装**：服务器需支持 UDP 1701 transport 模式
-- **L2TP 正在拨号（pending）**：守护进程会在 45 秒后自动复位重拨
-- **L2TP 已连接但 IPv6-PD 未就绪**：服务器未下发前缀或 DHCPv6 尚未完成
-- **未加载 strongSwan 连接**：检查服务器/PSK 配置后保存并应用
+- **蜂窝网络不可用**：先检查 SIM、信号和蜂窝数据
+- **服务器地址解析失败**：检查域名，或改填服务器 IP
+- **加密通道未建立**：检查服务器地址、预共享密钥，以及 UDP 500/4500
+- **拨号失败**：检查用户名和密码
+- **IPv6 前缀还没拿到**：服务器未下发前缀，或 DHCPv6 尚未完成
+- **正在拨号**：守护进程会在 45 秒后自动复位重拨
 
 ## 安全说明
 
 - 仓库中**不包含任何真实凭据、密码、PSK 或设备专属 IP**；`config.example` 仅含占位符。
 - `/etc/config/l2tp` 和生成的 `/etc/swanctl/conf.d/l2tp-instances.conf` 建议保持权限 600。
-- rpcd ACL 只放行状态脚本 `/usr/share/l2tp-status.sh` 的执行，以及 `l2tp` 配置的读写。
+- rpcd ACL 只放行状态脚本 `/usr/share/l2tp-status.sh`、控制脚本 `/usr/share/l2tp-ctl.sh` 的执行，以及 `l2tp` 配置的读写。
 - 不要把真实配置提交到 Git；`.gitignore` 已排除常见敏感文件名。
 
 ## 已知限制
