@@ -204,7 +204,9 @@ function renderInstanceCard(inst, glob, rates) {
 			if (child.state !== 'INSTALLED')
 				hints.push('IKE 已建立但 ESP 子 SA 未安装：检查服务器是否支持 UDP 1701 的 transport 模式。');
 			if (!l2.up)
-				hints.push('IPsec 已连接但 L2TP 接口未拨通：检查用户名/密码以及服务器的 L2TP 服务。');
+				hints.push(l2.pending
+					? 'L2TP 接口正在拨号（pending），守护进程会在超时后自动复位重拨；若持续失败再检查用户名/密码或服务器 L2TP 服务。'
+					: 'IPsec 已连接但 L2TP 接口未拨通：检查用户名/密码以及服务器的 L2TP 服务。');
 			else if (ipv6 && !l6.up)
 				hints.push('L2TP 已连接但 IPv6 DHCPv6-PD 未就绪：检查服务器是否下发前缀，或稍候重试。');
 			if (isV4Default === false && l2.up)

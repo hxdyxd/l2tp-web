@@ -5,6 +5,10 @@
 
 STATE=/tmp/l2tp-manager.state
 MARKER=/tmp/l2tp-v6-default
+PENDING_DIR=/tmp/l2tp-pending
+PENDING_TIMEOUT=45
+
+mkdir -p "$PENDING_DIR" 2>/dev/null
 
 log() {
 	logger -t l2tp-over-ipsec "$*"
@@ -18,13 +22,60 @@ iface_pending() {
 	ifstatus "$1" 2>/dev/null | grep -q '"pending": true'
 }
 
-sa_ready() {
+sa_remote() {
 	printf '%s\n' "$1" | awk -v c="$2" '
+		/^[^ \t]/ { on = ($1 == c ":") }
+		on && /^  remote / {
+			line = $0
+			sub(/^.*@ /, "", line)
+			sub(/\[.*/, "", line)
+			print line
+			exit
+		}
+	'
+}
+
+sa_ready() {
+	local sas="$1" conn="$2" expected="$3" remote
+	printf '%s\n' "$sas" | awk -v c="$conn" '
 		/^[^ \t]/ { on = ($1 == c ":") }
 		on && /ESTABLISHED/ { est = 1 }
 		on && /INSTALLED, TRANSPORT/ { sa = 1 }
 		END { exit (est && sa) ? 0 : 1 }
-	'
+	' || return 1
+
+	# A SA to a previous server address must not be treated as ready after the
+	# configured server IP changes.
+	[ -n "$expected" ] || return 0
+	case "$expected" in *[!0-9A-Fa-f.:]*) return 0 ;; esac
+	remote=$(sa_remote "$sas" "$conn")
+	[ -n "$remote" ] && [ "$remote" != "$expected" ] && return 1
+	return 0
+}
+
+pending_mark() {
+	local f="$PENDING_DIR/$1"
+	[ -f "$f" ] || printf '%s\n' "$(date +%s)" > "$f"
+}
+
+pending_unmark() {
+	rm -f "$PENDING_DIR/$1"
+}
+
+pending_stuck() {
+	local f="$PENDING_DIR/$1" now started
+	now=$(date +%s)
+	if [ ! -f "$f" ]; then
+		pending_mark "$1"
+		return 1
+	fi
+	started=$(cat "$f" 2>/dev/null)
+	case "$started" in ''|*[!0-9]*)
+		pending_mark "$1"
+		return 1
+		;;
+	esac
+	[ $((now - started)) -ge "$PENDING_TIMEOUT" ]
 }
 
 clear_v6_default() {
@@ -79,6 +130,8 @@ while :; do
 			if [ "$en" != 1 ]; then
 				if iface_up "l2tp6_$id" || iface_pending "l2tp6_$id"; then ifdown "l2tp6_$id"; fi
 				if iface_up "l2tp_$id" || iface_pending "l2tp_$id"; then ifdown "l2tp_$id"; fi
+				pending_unmark "$id"
+				pending_unmark "v6_$id"
 				continue
 			fi
 
@@ -87,19 +140,42 @@ while :; do
 				v6primary="$id"
 			fi
 
-			if sa_ready "$sas" "$conn"; then
-				if ! iface_up "l2tp_$id"; then
-					if ! iface_pending "l2tp_$id"; then
-						log "IPsec SA for $conn is up; bringing up l2tp_$id"
-						ifup "l2tp_$id"
+			server=$(uci -q get "network.l2tp_$id.server" 2>/dev/null)
+			if sa_ready "$sas" "$conn" "$server"; then
+				if iface_up "l2tp_$id"; then
+					pending_unmark "$id"
+				elif iface_pending "l2tp_$id"; then
+					if pending_stuck "$id"; then
+						log "l2tp_$id stuck in pending for ${PENDING_TIMEOUT}s; resetting"
+						ifdown "l2tp_$id"
+						pending_unmark "$id"
 					fi
-				elif [ "$v6" = 1 ] && ! iface_up "l2tp6_$id" && ! iface_pending "l2tp6_$id"; then
-					log "l2tp_$id is up; bringing up l2tp6_$id (DHCPv6-PD)"
-					ifup "l2tp6_$id"
+				else
+					log "IPsec SA for $conn is up; bringing up l2tp_$id"
+					ifup "l2tp_$id"
+					pending_mark "$id"
+				fi
+
+				if [ "$v6" = 1 ] && iface_up "l2tp_$id"; then
+					if iface_up "l2tp6_$id"; then
+						pending_unmark "v6_$id"
+					elif iface_pending "l2tp6_$id"; then
+						if pending_stuck "v6_$id"; then
+							log "l2tp6_$id stuck in pending for ${PENDING_TIMEOUT}s; resetting"
+							ifdown "l2tp6_$id"
+							pending_unmark "v6_$id"
+						fi
+					else
+						log "l2tp_$id is up; bringing up l2tp6_$id (DHCPv6-PD)"
+						ifup "l2tp6_$id"
+						pending_mark "v6_$id"
+					fi
 				fi
 			else
 				if iface_up "l2tp6_$id" || iface_pending "l2tp6_$id"; then ifdown "l2tp6_$id"; fi
 				if iface_up "l2tp_$id" || iface_pending "l2tp_$id"; then ifdown "l2tp_$id"; fi
+				pending_unmark "$id"
+				pending_unmark "v6_$id"
 				if [ $((n % 3)) = 1 ]; then
 					swanctl --initiate --child "$conn" >/dev/null 2>&1 || true
 				fi
