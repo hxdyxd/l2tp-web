@@ -1,0 +1,133 @@
+#!/bin/sh
+# Keep every enabled L2TP instance in step with its strongSwan IPsec transport SA.
+# The primary instance's IPv6 prefix is preferred for the default route/source;
+# cellular IPv6 stays enabled as a fallback.
+
+STATE=/tmp/l2tp-manager.state
+MARKER=/tmp/l2tp-v6-default
+
+log() {
+	logger -t l2tp-over-ipsec "$*"
+}
+
+iface_up() {
+	ifstatus "$1" 2>/dev/null | grep -q '"up": true'
+}
+
+iface_pending() {
+	ifstatus "$1" 2>/dev/null | grep -q '"pending": true'
+}
+
+sa_ready() {
+	printf '%s\n' "$1" | awk -v c="$2" '
+		/^[^ \t]/ { on = ($1 == c ":") }
+		on && /ESTABLISHED/ { est = 1 }
+		on && /INSTALLED, TRANSPORT/ { sa = 1 }
+		END { exit (est && sa) ? 0 : 1 }
+	'
+}
+
+clear_v6_default() {
+	[ -f "$MARKER" ] || return 0
+	read -r dev gw src < "$MARKER"
+	[ -n "$dev" ] && [ -n "$gw" ] && ip -6 route del default via "$gw" dev "$dev" metric 64 2>/dev/null
+	rm -f "$MARKER"
+}
+
+set_v6_default() {
+	local id="$1" ifn dev gw paddr pbase src new
+	ifn="l2tp6_$id"
+	iface_up "$ifn" || { clear_v6_default; return 0; }
+	gw=$(ubus call "network.interface.$ifn" status 2>/dev/null | jsonfilter -e '@.route[0].nexthop' 2>/dev/null)
+	paddr=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@["ipv6-prefix-assignment"][0].address' 2>/dev/null)
+	[ -n "$gw" ] && [ -n "$paddr" ] || { clear_v6_default; return 0; }
+	case "$paddr" in
+		*::) pbase=${paddr%::} ;;
+		*) pbase=$paddr ;;
+	esac
+	src=$(ip -6 -o addr show dev br-lan scope global 2>/dev/null | awk -v b="$pbase" '
+		{
+			split($4, x, "/")
+			n = length(b)
+			if (n > 0 && tolower(substr(x[1], 1, n)) == tolower(b)) { print x[1]; exit }
+		}')
+	[ -n "$src" ] || { clear_v6_default; return 0; }
+	dev="l2tp-l2tp_$id"
+	new="$dev $gw $src"
+	if [ -f "$MARKER" ] && [ "$(cat "$MARKER" 2>/dev/null)" = "$new" ]; then
+		return 0
+	fi
+	clear_v6_default
+	if ip -6 route replace default via "$gw" dev "$dev" metric 64 src "$src" 2>/dev/null; then
+		printf '%s\n' "$new" > "$MARKER"
+		log "IPv6 default via l2tp_$id (gw/src: $gw $src)"
+	fi
+}
+
+n=0
+while :; do
+	sas=$(swanctl --list-sas 2>/dev/null)
+	n=$((n + 1))
+	enabled_conns=""
+	v6primary=""
+
+	if [ -f "$STATE" ]; then
+		while IFS='|' read -r id en v6 prim; do
+			[ -n "$id" ] || continue
+			conn="l2tp_$id"
+
+			if [ "$en" != 1 ]; then
+				if iface_up "l2tp6_$id" || iface_pending "l2tp6_$id"; then ifdown "l2tp6_$id"; fi
+				if iface_up "l2tp_$id" || iface_pending "l2tp_$id"; then ifdown "l2tp_$id"; fi
+				continue
+			fi
+
+			enabled_conns="$enabled_conns $conn"
+			if [ "$prim" = 1 ] && [ "$v6" = 1 ]; then
+				v6primary="$id"
+			fi
+
+			if sa_ready "$sas" "$conn"; then
+				if ! iface_up "l2tp_$id"; then
+					if ! iface_pending "l2tp_$id"; then
+						log "IPsec SA for $conn is up; bringing up l2tp_$id"
+						ifup "l2tp_$id"
+					fi
+				elif [ "$v6" = 1 ] && ! iface_up "l2tp6_$id" && ! iface_pending "l2tp6_$id"; then
+					log "l2tp_$id is up; bringing up l2tp6_$id (DHCPv6-PD)"
+					ifup "l2tp6_$id"
+				fi
+			else
+				if iface_up "l2tp6_$id" || iface_pending "l2tp6_$id"; then ifdown "l2tp6_$id"; fi
+				if iface_up "l2tp_$id" || iface_pending "l2tp_$id"; then ifdown "l2tp_$id"; fi
+				if [ $((n % 3)) = 1 ]; then
+					swanctl --initiate --child "$conn" >/dev/null 2>&1 || true
+				fi
+			fi
+		done < "$STATE"
+	fi
+
+	for conn in $(printf '%s\n' "$sas" | awk '
+		/^[^ \t]/ && /ESTABLISHED/ { sub(/:$/, "", $1); print $1 }
+	'); do
+		case "$conn" in
+			l2tp_*|l2tp-psk)
+				case " $enabled_conns " in
+					*" $conn "*) ;;
+					*)
+						log "terminating disabled/removed connection $conn"
+						swanctl --terminate --ike "$conn" >/dev/null 2>&1 || true
+						;;
+				esac
+				;;
+		esac
+	done
+
+	if [ -n "$v6primary" ]; then
+		set_v6_default "$v6primary"
+	else
+		clear_v6_default
+	fi
+
+	sleep 5
+done

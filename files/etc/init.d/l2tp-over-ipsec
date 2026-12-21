@@ -1,0 +1,23 @@
+#!/bin/sh /etc/rc.common
+# Keep every enabled L2TP instance in step with its strongSwan IPsec transport SA.
+START=95
+USE_PROCD=1
+
+start_service() {
+	/usr/share/l2tp-manager.sh sync >/dev/null 2>&1
+	procd_open_instance
+	procd_set_param command /bin/sh /usr/share/l2tp-over-ipsec.sh
+	procd_set_param respawn
+	procd_close_instance
+}
+
+reload_service() {
+	/usr/share/l2tp-manager.sh sync
+	ubus call network reload >/dev/null 2>&1 || true
+	/etc/init.d/firewall reload >/dev/null 2>&1 || true
+	swanctl --load-all >/dev/null 2>&1 || logger -t l2tp-over-ipsec "swanctl --load-all failed"
+}
+
+service_triggers() {
+	procd_add_reload_trigger "l2tp"
+}

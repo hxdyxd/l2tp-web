@@ -1,0 +1,15 @@
+# Never commit real credentials or device-specific configuration
+l2tp.config
+/etc/config/l2tp
+*.password
+*.secret
+*.token
+.env
+.env.*
+*.bak
+*.orig
+*.disabled
+
+# Local editor / OS artifacts
+.DS_Store
+*.swp

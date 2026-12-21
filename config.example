@@ -1,0 +1,27 @@
+# Example for /etc/config/l2tp on the router.
+# Placeholders only: never put real passwords or PSKs in this repository.
+# Recommended file mode on the router: chmod 600 /etc/config/l2tp
+
+config instance 'primary'
+	option enabled '1'
+	option label 'Example VPN'
+	option server 'vpn.example.com'
+	option username 'YOUR_VPN_USERNAME'
+	option password 'CHANGE_ME'
+	option psk 'CHANGE_ME'
+	option mtu '1404'
+	option ipv6 '1'
+	option reqprefix '60'
+	option default '1'
+
+config instance 'backup'
+	option enabled '0'
+	option label 'Backup VPN'
+	option server 'vpn2.example.com'
+	option username 'YOUR_VPN_USERNAME'
+	option password 'CHANGE_ME'
+	option psk 'CHANGE_ME'
+	option mtu '1404'
+	option ipv6 '1'
+	option reqprefix '60'
+	option default '0'

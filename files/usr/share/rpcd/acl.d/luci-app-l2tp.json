@@ -1,0 +1,23 @@
+{
+	"luci-app-l2tp": {
+		"description": "L2TP/IPsec instances and status",
+		"read": {
+			"ubus": {
+				"file": [ "exec" ]
+			},
+			"file": {
+				"/usr/share/l2tp-status.sh": [ "exec" ]
+			},
+			"uci": [ "l2tp" ]
+		},
+		"write": {
+			"ubus": {
+				"file": [ "exec" ]
+			},
+			"file": {
+				"/usr/share/l2tp-status.sh": [ "exec" ]
+			},
+			"uci": [ "l2tp" ]
+		}
+	}
+}
