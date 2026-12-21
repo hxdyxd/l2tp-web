@@ -6,7 +6,8 @@
 				"file": [ "exec" ]
 			},
 			"file": {
-				"/usr/share/l2tp-status.sh": [ "exec" ]
+				"/usr/share/l2tp-status.sh": [ "exec" ],
+				"/usr/share/l2tp-ctl.sh": [ "exec" ]
 			},
 			"uci": [ "l2tp" ]
 		},
@@ -15,7 +16,8 @@
 				"file": [ "exec" ]
 			},
 			"file": {
-				"/usr/share/l2tp-status.sh": [ "exec" ]
+				"/usr/share/l2tp-status.sh": [ "exec" ],
+				"/usr/share/l2tp-ctl.sh": [ "exec" ]
 			},
 			"uci": [ "l2tp" ]
 		}
