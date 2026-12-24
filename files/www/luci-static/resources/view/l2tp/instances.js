@@ -124,8 +124,9 @@ function instanceView(inst, glob) {
 	var ipv6 = isYes(inst.ipv6_enabled);
 	var primary = isYes(inst.primary);
 	var resolved = isYes(inst.resolved) || looksLikeIp(inst.server_ip) || looksLikeIp(inst.server_cfg);
-	var ikeOk = ike.state === 'ESTABLISHED';
-	var childOk = child.state === 'INSTALLED';
+	var ikeLocalOk = ike.local_valid === undefined || ike.local_valid === null || isYes(ike.local_valid);
+	var ikeOk = ike.state === 'ESTABLISHED' && ikeLocalOk;
+	var childOk = child.state === 'INSTALLED' && ikeLocalOk;
 	var l2Ok = isYes(l2.up);
 	var l2Pending = isYes(l2.pending);
 	var v6Ok = !ipv6 || isYes(l6.up);
@@ -142,7 +143,7 @@ function instanceView(inst, glob) {
 	var steps = [
 		{ key: 'wan', label: '蜂窝网络', ok: wanOk, wait: false, fail: '路由器当前没有可用的蜂窝网络' },
 		{ key: 'dns', label: '服务器', ok: resolved, wait: false, fail: '服务器地址解析失败，请检查域名或网络' },
-		{ key: 'ipsec', label: '加密通道', ok: ikeOk && childOk, wait: enabled && resolved && wanOk && !(ikeOk && childOk), fail: ikeOk ? '加密通道未完成，服务器可能不支持当前 IPsec 模式' : '加密通道未建立，请检查服务器地址和预共享密钥' },
+		{ key: 'ipsec', label: '加密通道', ok: ikeOk && childOk, wait: enabled && resolved && wanOk && !(ikeOk && childOk), fail: !ikeLocalOk ? '加密通道还绑在旧的蜂窝地址上，系统会自动重建' : (ikeOk ? '加密通道未完成，服务器可能不支持当前 IPsec 模式' : '加密通道未建立，请检查服务器地址和预共享密钥') },
 		{ key: 'l2tp', label: '账号拨号', ok: l2Ok, wait: l2Pending || (ikeOk && childOk && !l2Ok), fail: '拨号失败，请检查用户名和密码' },
 		{ key: 'ipv6', label: 'IPv6', ok: v6Ok, wait: v6Pending || (ipv6 && l2Ok && !v6Ok), fail: 'IPv6 前缀还没拿到，可稍后再试或先关闭 IPv6', skip: !ipv6 }
 	];
@@ -151,6 +152,11 @@ function instanceView(inst, glob) {
 	if (!enabled) {
 		problem = '这个 VPN 已停用，不会自动连接。';
 		action = '需要使用时，点“启用”即可。';
+	} else if (healthy && primary && !isV4Exit) {
+		tone = 'warn';
+		stateText = '出口未切换';
+		problem = 'VPN 已连通，但当前默认上网还没有走这个 VPN。';
+		action = '系统会自动检查并恢复；若持续如此，请点“重新连接”。';
 	} else if (healthy) {
 		tone = 'ok';
 		stateText = '已连接';
@@ -169,6 +175,11 @@ function instanceView(inst, glob) {
 		stateText = '未加载';
 		problem = '系统还没有加载这条 VPN 配置。';
 		action = '请打开编辑页，确认服务器和预共享密钥后重新保存。';
+	} else if (!ikeLocalOk) {
+		tone = 'warn';
+		stateText = '正在恢复';
+		problem = '蜂窝网络地址已变化，旧的加密通道已经失效。';
+		action = '系统会拆除旧通道并自动重连，请稍等。';
 	} else if (!ikeOk) {
 		tone = 'err';
 		stateText = '连接失败';
@@ -182,8 +193,8 @@ function instanceView(inst, glob) {
 	} else if (l2Pending) {
 		tone = 'warn';
 		stateText = '正在拨号';
-		problem = '正在用账号拨号，系统会在超时后自动重试。';
-		action = '请稍等。若反复失败，请检查用户名和密码。';
+		problem = '正在用账号拨号。若多次失败，系统会自动重建加密通道。';
+		action = '请稍等。只有反复失败且通道重建后仍不通，再检查用户名和密码。';
 	} else if (!l2Ok) {
 		tone = 'err';
 		stateText = '拨号失败';

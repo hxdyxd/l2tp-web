@@ -50,11 +50,10 @@ resolve_server() {
 		*) printf '%s' "$s"; return 0 ;;
 	esac
 	ip=$(resolveip -4 -t 5 "$s" 2>/dev/null | head -n 1)
+	[ -n "$ip" ] || ip=$(resolveip -6 -t 5 "$s" 2>/dev/null | head -n 1)
 	if [ -z "$ip" ]; then
 		ip=$(awk -v k="$s" '$1 == k { print $2; exit }' "$CACHE" 2>/dev/null)
-		case "$ip" in *:*) ip="" ;; esac
 	fi
-	[ -n "$ip" ] || ip=$(resolveip -6 -t 5 "$s" 2>/dev/null | head -n 1)
 	if [ -n "$ip" ]; then
 		[ -f "$CACHE" ] || : > "$CACHE"
 		awk -v k="$s" -v v="$ip" '
