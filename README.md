@@ -170,6 +170,6 @@ logread | grep -iE 'ipsec|xl2tpd|pppd|l2tp'
 - 多实例同时工作时，重新加载 strongSwan 配置可能让其他已连接实例短暂重协商。
 - 面板诊断依赖 `swanctl --list-sas` 的文本输出格式，不同 strongSwan 版本可能需要调整解析。
 
-## License
+## 许可证
 
-未指定许可证，按需要补充。
+本项目采用 MIT + NO CLAUDE License（MITNC-1.0），见 [LICENSE](LICENSE)。
