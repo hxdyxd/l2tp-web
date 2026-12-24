@@ -4,8 +4,18 @@
 
 STATE=/tmp/l2tp-manager.state
 
-SAS_ALL=$(swanctl --list-sas 2>/dev/null)
-CONNS_ALL=$(swanctl --list-conns 2>/dev/null)
+if [ ! -s "$STATE" ]; then
+	/usr/share/l2tp-manager.sh sync >/dev/null 2>&1 || true
+fi
+
+SAS_ALL=$(swanctl --list-sas 2>/dev/null) || {
+	sleep 1
+	SAS_ALL=$(swanctl --list-sas 2>/dev/null)
+}
+CONNS_ALL=$(swanctl --list-conns 2>/dev/null) || {
+	sleep 1
+	CONNS_ALL=$(swanctl --list-conns 2>/dev/null)
+}
 V4_DEF=$(ip -4 route show default 2>/dev/null)
 V6_DEF=$(ip -6 route show default 2>/dev/null)
 ACT_V4=$(ip -4 route get 1.1.1.1 2>/dev/null | head -n 1)
@@ -243,6 +253,10 @@ if [ -f "$STATE" ]; then
 
 		parse_sa "$conn"
 		if printf '%s\n' "$CONNS_ALL" | grep -q "^$conn:"; then conn_loaded=1; else conn_loaded=0; fi
+		local_valid=1
+		if [ -n "$IKE_LOCAL_IP" ]; then
+			ip -o addr show 2>/dev/null | grep -q " ${IKE_LOCAL_IP}/" || local_valid=0
+		fi
 
 		ST=$(ubus call "network.interface.l2tp_$id" status 2>/dev/null)
 		up=$(printf '%s' "$ST" | jsonfilter -e '@.up' 2>/dev/null); [ "$up" = "true" ] && up=1 || up=0
@@ -287,6 +301,7 @@ if [ -f "$STATE" ]; then
 		json_add_string version "$IKE_VER"
 		json_add_string local_ip "$IKE_LOCAL_IP"
 		json_add_string local_port "$IKE_LOCAL_PORT"
+		json_bool "$local_valid" local_valid
 		json_add_string remote_ip "$IKE_REMOTE_IP"
 		json_add_string remote_port "$IKE_REMOTE_PORT"
 		json_add_string proposal "$IKE_PROPOSAL"
